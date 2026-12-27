@@ -43,9 +43,17 @@
   const UNLOCK_PHOTO_AT = 10000;
   const PHOTO_OUT_W = 366;
   const PHOTO_OUT_H = 460;
+  // 彩蛋道具：任意连续 10 秒内抽鞭超过 20 次（即第 21 次）触发；出现后 5 秒内可用，仅可使用一次。
+  const EGG_TRIGGER_WINDOW = 10;
+  const EGG_TRIGGER_HITS = 21;
+  const EGG_ITEM_LIFE = 5;
+  const EGG_FLIGHT = 0.28;      // 与裁剪后音效的主撞击峰对齐
+  const EGG_SPLAT_LIFE = 1.12;
+  const EGG_RING_LENGTH = 175.93; // 2π × 28，与 SVG 倒计时圆环一致
   // 人物与音效素材在构建时以内嵌 data URI 写进单文件（见 build.mjs）。
   const HEAD_DATA_URI = '/* @@HEAD_DATA_URI@@ */';
   const LAUGH_DATA_URI = '/* @@LAUGH_DATA_URI@@ */';
+  const EGG_DATA_URI = '/* @@EGG_DATA_URI@@ */';
   const CHAR_TOP = 186;   // 头像顶部到陀螺尖的本地高度
   const HIT_HEIGHT = 40;  // 鞭梢落点：抽在蓝色小身板上，不挡那张贱脸
   const FONT_STACK = '"Arial Black", "Microsoft YaHei", "PingFang SC", "Noto Sans SC", "Heiti SC", sans-serif';
@@ -155,6 +163,11 @@
     unlockCalloutTitle: $('#unlockCalloutTitle'),
     unlockCalloutDesc: $('#unlockCalloutDesc'),
     unlockCustomizeBtn: $('#unlockCustomizeBtn'),
+    itemBar: $('#itemBar'),
+    eggItemBtn: $('#eggItemBtn'),
+    eggItemTime: $('#eggItemTime'),
+    eggItemRing: $('#eggItemRing'),
+    itemAnnounce: $('#itemAnnounce'),
     customizeScreen: $('#customizeScreen'),
     customizeCloseBtn: $('#customizeCloseBtn'),
     customizeDoneBtn: $('#customizeDoneBtn'),
@@ -231,7 +244,12 @@
     lastHudScore: -1,
     lastHudSecond: -1,
     lastUrgent: null,
-    lastBump: { whip: 0, score: 0 }
+    lastBump: { whip: 0, score: 0 },
+    whipTimes: [],
+    eggItem: { active: false, expiresAt: 0, armed: true, acquired: 0, used: 0, expired: 0 },
+    lastItemActive: null,
+    lastItemTenth: -1,
+    lastItemEnding: null
   };
 
   const fx = {
@@ -240,6 +258,7 @@
     particles: [],
     floats: [],
     bursts: [],
+    eggs: [],
     nextId: 1,
     kbSide: 1
   };
@@ -333,6 +352,9 @@
     view.floor = { x: frameX + 11, y: frameTop + 11, w: frameW - 22, h: frameH - 22 };
     view.mx = 64 * scale;
     view.my = 28 * scale;
+    // 道具栏贴着右侧 HUD 下方，仅在有道具时显示；空栏默认完全隐藏。
+    // 待机时 .hud 有 translateY(-10px) 入场位移，用未变换的 offset 高度避免把道具栏量高 10px。
+    if (dom.itemBar) dom.itemBar.style.top = Math.round(dom.hud.offsetTop + dom.hud.offsetHeight + 18) + 'px';
     // 场地上方留出一条看台背墙，其下沿的防撞栏就是上边界。
     // 这样陀螺顶到上墙时整只人仍站在斗场里，不会飞到 HUD 后面。
     view.apron = 210 * scale;
@@ -849,6 +871,7 @@
     fx.particles.length = 0;
     fx.floats.length = 0;
     fx.bursts.length = 0;
+    fx.eggs.length = 0;
   }
 
   function resetIdle() {
@@ -881,6 +904,7 @@
     state.lastHudScore = -1;
     state.lastHudSecond = -1;
     state.lastUrgent = null;
+    resetEggItemState();
     hideUnlockBanner();
     if (dom.unlockCallout) dom.unlockCallout.classList.add('is-hidden');
   }
@@ -906,6 +930,7 @@
     if (state.customizeOpen) closeCustomizeScreen(true);
     audio.unlock();
     audio.stopLaugh(0.01);
+    audio.stopEggs(0.012);
     resetRound();
     setMode('playing');
     state.showToast = true;
@@ -939,6 +964,7 @@
   function goHome() {
     audio.unlock();
     audio.stopLaugh(0.01);
+    audio.stopEggs(0.012);
     resetIdle();
     setMode('ready');
     layout();
@@ -997,6 +1023,9 @@
     setMode('over');
     state.showToast = false;
     state.bubble = null;
+    state.eggItem.active = false;
+    dom.itemAnnounce.textContent = '';
+    syncEggItemUI(true);
     hideUnlockBanner();
     dom.timeText.textContent = '00:00';
     dom.timer.classList.remove('is-urgent');
@@ -1068,6 +1097,7 @@
       id: id, x: x, y: y, start: state.clock, variant: id % 5, side: side, power: power
     });
     if (!o.demo) {
+      trackEggWhip(now);
       fx.pending.push({
         id: id, at: now + HIT_DELAY, x: x, y: y, tempo: tempo, power: power
       });
@@ -1181,6 +1211,7 @@
     if (state.mode !== 'playing') return;
     state.simTime += dt;
     state.timeLeft = Math.max(0, DURATION - state.simTime);
+    updateEggItem();
 
     // 一段时间没有新鞭子，频率热度自动回落
     if (state.simTime - state.lastTapAt > 0.42) {
@@ -1413,6 +1444,7 @@
       if (state.shake < 0.06) state.shake = 0;
     }
     if (state.bubble && state.clock >= state.bubble.until) state.bubble = null;
+    updateEggFx();
   }
 
   // ==========================================================================
@@ -1458,6 +1490,7 @@
     }
     const toastOn = state.mode === 'playing' && state.showToast && state.clock < state.toastUntil;
     dom.toast.classList.toggle('is-on', toastOn);
+    syncEggItemUI(false);
   }
 
   function updateSoundUI() {
@@ -1481,6 +1514,204 @@
     store.set('jianTuoLuo.muted', state.muted);
     if (!state.muted) audio.unlock();
     updateSoundUI();
+  }
+
+  // ==========================================================================
+  // 5.2 彩蛋道具：连续 10 秒内抽鞭超过 20 次（第 21 次）→ 右侧道具栏弹出鸡蛋
+  //     默认不显示任何道具；弹出后 5 秒内可点，点击只消耗一次，超时自动消失。
+  // ==========================================================================
+  function resetEggItemState() {
+    state.whipTimes.length = 0;
+    const item = state.eggItem;
+    item.active = false;
+    item.expiresAt = 0;
+    item.armed = true;
+    item.acquired = 0;
+    item.used = 0;
+    item.expired = 0;
+    state.lastItemActive = null;
+    state.lastItemTenth = -1;
+    state.lastItemEnding = null;
+    if (dom.itemBar) {
+      dom.itemBar.classList.add('is-hidden');
+      dom.itemBar.classList.remove('is-on', 'is-ending');
+      dom.itemBar.setAttribute('aria-hidden', 'true');
+    }
+    if (dom.eggItemBtn) {
+      dom.eggItemBtn.disabled = true;
+      dom.eggItemBtn.setAttribute('aria-label', '使用彩蛋道具：扔鸡蛋，剩余 ' + EGG_ITEM_LIFE + ' 秒，仅可使用一次');
+    }
+    if (dom.eggItemTime) dom.eggItemTime.textContent = EGG_ITEM_LIFE.toFixed(1) + 's';
+    if (dom.eggItemRing) dom.eggItemRing.style.strokeDashoffset = '0';
+    if (dom.itemAnnounce) dom.itemAnnounce.textContent = '';
+  }
+
+  function pruneWhipTimes(now) {
+    const cutoff = now - EGG_TRIGGER_WINDOW - 1e-6;
+    let drop = 0;
+    while (drop < state.whipTimes.length && state.whipTimes[drop] < cutoff) drop++;
+    if (drop) state.whipTimes.splice(0, drop);
+    // 必须等窗口内的次数回落到 20 次或以下，才重新“上膛”，防止用完后每抽一下又立刻弹一个。
+    if (state.whipTimes.length < EGG_TRIGGER_HITS) state.eggItem.armed = true;
+  }
+
+  function syncEggItemUI(force) {
+    const item = state.eggItem;
+    const active = !!item.active;
+    if (active !== state.lastItemActive || force) {
+      dom.itemBar.classList.toggle('is-hidden', !active);
+      dom.itemBar.classList.toggle('is-on', active);
+      dom.itemBar.setAttribute('aria-hidden', active ? 'false' : 'true');
+      dom.eggItemBtn.disabled = !active;
+      state.lastItemActive = active;
+      state.lastItemTenth = -1;
+      state.lastItemEnding = null;
+    }
+    if (!active) return;
+
+    const remain = Math.max(0, item.expiresAt - state.simTime);
+    const tenths = Math.max(0, Math.ceil(remain * 10 - 1e-6));
+    if (tenths !== state.lastItemTenth || force) {
+      state.lastItemTenth = tenths;
+      dom.eggItemTime.textContent = (tenths / 10).toFixed(1) + 's';
+      const seconds = Math.max(1, Math.ceil(remain - 1e-6));
+      dom.eggItemBtn.setAttribute('aria-label', '使用彩蛋道具：扔鸡蛋，剩余 ' + seconds + ' 秒，仅可使用一次');
+    }
+    const ratio = clamp(remain / EGG_ITEM_LIFE, 0, 1);
+    dom.eggItemRing.style.strokeDashoffset = String(EGG_RING_LENGTH * (1 - ratio));
+    const ending = remain <= 2;
+    if (ending !== state.lastItemEnding) {
+      state.lastItemEnding = ending;
+      dom.itemBar.classList.toggle('is-ending', ending);
+    }
+  }
+
+  function acquireEggItem() {
+    const item = state.eggItem;
+    if (state.mode !== 'playing' || item.active) return false;
+    item.active = true;
+    item.expiresAt = state.simTime + EGG_ITEM_LIFE;
+    item.armed = false;
+    item.acquired++;
+    dom.itemAnnounce.textContent = '';
+    dom.itemAnnounce.textContent = '彩蛋出现：右侧道具栏多了鸡蛋，' + EGG_ITEM_LIFE + ' 秒内点击扔出，仅可使用一次。';
+    syncEggItemUI(true);
+    return true;
+  }
+
+  function expireEggItem() {
+    const item = state.eggItem;
+    if (!item.active) return;
+    item.active = false;
+    item.expired++;
+    dom.itemAnnounce.textContent = '鸡蛋道具超时，已从道具栏消失。';
+    syncEggItemUI(true);
+  }
+
+  function useEggItem() {
+    const item = state.eggItem;
+    if (state.mode !== 'playing' || !item.active) return false;
+    const rect = dom.eggItemBtn.getBoundingClientRect();
+    const originX = rect.left + rect.width / 2;
+    const originY = rect.top + rect.height / 2;
+    // 先消耗并隐藏，保证连点、双击都只能生效一次；鸡蛋声源和人物音效互不接管。
+    item.active = false;
+    item.used++;
+    spawnEggThrowFx(originX, originY);
+    audio.throwEgg(0.28, { gain: 1.04, rate: 1 });
+    dom.itemAnnounce.textContent = '鸡蛋已扔出，道具已用完。';
+    syncEggItemUI(true);
+    vibrate(14);
+    return true;
+  }
+
+  function trackEggWhip(now) {
+    state.whipTimes.push(now);
+    pruneWhipTimes(now);
+    const item = state.eggItem;
+    if (!item.active && item.armed && state.whipTimes.length >= EGG_TRIGGER_HITS) {
+      acquireEggItem();
+    }
+  }
+
+  function updateEggItem() {
+    pruneWhipTimes(state.simTime);
+    const item = state.eggItem;
+    if (item.active && state.simTime >= item.expiresAt) expireEggItem();
+  }
+
+  function eggHeadTarget() {
+    const s = view.scale;
+    return { x: state.x, y: state.y - state.hop - 126 * s };
+  }
+
+  function spawnEggThrowFx(originX, originY) {
+    fx.eggs.push({
+      id: fx.nextId++,
+      start: state.clock,
+      sx: originX,
+      sy: originY,
+      flight: EGG_FLIGHT,
+      splatLife: EGG_SPLAT_LIFE,
+      impacted: false,
+      hitDx: 0,
+      hitDy: 0,
+      seed: rand(0, TAU)
+    });
+  }
+
+  function spawnEggSplatFx(x, y, egg) {
+    const s = view.scale;
+    const k = clamp(s, 0.8, 1.14);
+    fx.bursts.push({
+      kind: 'egg',
+      x: x,
+      y: y - 4 * s,
+      start: state.clock,
+      life: 0.58,
+      angle: -0.08,
+      size: 29 * k,
+      color: '#FFD044',
+      text: '啪叽!'
+    });
+    for (let i = 0; i < 12; i++) {
+      const a = rand(0, TAU);
+      const sp = rand(70, 255) * s;
+      addParticle({
+        x: x,
+        y: y,
+        vx: Math.cos(a) * sp + rand(-18, 18),
+        vy: Math.sin(a) * sp - rand(35, 130),
+        g: 700,
+        drag: 1.5,
+        age: 0,
+        life: rand(0.42, 0.78),
+        size: rand(4.2, 8.2) * s,
+        color: i % 4 === 0 ? '#FFD044' : '#FFF9E8',
+        shape: 'eggdrop',
+        rot: rand(0, TAU),
+        vr: rand(-10, 10)
+      });
+    }
+    state.shake = Math.max(state.shake, reduceMotion ? 0 : 5.2);
+  }
+
+  function updateEggFx() {
+    if (!fx.eggs.length) return;
+    const now = state.clock;
+    for (let i = fx.eggs.length - 1; i >= 0; i--) {
+      const egg = fx.eggs[i];
+      const age = now - egg.start;
+      if (!egg.impacted && age >= egg.flight) {
+        egg.impacted = true;
+        const s = view.scale;
+        const target = eggHeadTarget();
+        egg.hitDx = rand(-6, 6) * s;
+        egg.hitDy = rand(-4, 4) * s;
+        spawnEggSplatFx(target.x + egg.hitDx, target.y + egg.hitDy, egg);
+      }
+      if (age >= egg.flight + egg.splatLife) fx.eggs.splice(i, 1);
+    }
   }
 
   // ==========================================================================
@@ -2386,7 +2617,7 @@
         else g.lineTo(x, y);
       }
       g.closePath();
-      g.fillStyle = b.kind === 'wall' ? 'rgba(33,29,25,.22)' : PAL.ink;
+      g.fillStyle = b.kind === 'wall' ? 'rgba(33,29,25,.22)' : (b.kind === 'egg' ? 'rgba(33,29,25,.28)' : PAL.ink);
       g.save();
       g.translate(2.4, 3.2);
       g.fill();
@@ -2420,7 +2651,7 @@
         g.lineWidth = 7.4;
         g.strokeStyle = PAL.ink;
         g.strokeText(b.text, 0, 0);
-        g.fillStyle = '#FFF9E8';
+        g.fillStyle = b.kind === 'egg' ? '#FFE45C' : '#FFF9E8';
         g.fillText(b.text, 0, 0);
       }
       g.restore();
@@ -2467,6 +2698,14 @@
         g.beginPath();
         g.arc(0, 0, p.size * 0.62, 0, TAU);
         g.fill();
+      } else if (p.shape === 'eggdrop') {
+        g.beginPath();
+        g.ellipse(0, 0, p.size * 0.86, p.size * 1.08, 0, 0, TAU);
+        g.fillStyle = p.color;
+        g.fill();
+        g.strokeStyle = PAL.ink;
+        g.lineWidth = Math.max(1.2, p.size * 0.25);
+        g.stroke();
       } else {
         g.lineCap = 'round';
         g.lineWidth = Math.max(1.5, p.size * 0.62);
@@ -2597,6 +2836,223 @@
     g.restore();
   }
 
+  // ==========================================================================
+  // 6.5 彩蛋动效：从右侧道具栏飞出的鸡蛋，以及糊在阿贱脸上的蛋黄蛋清
+  // ==========================================================================
+  function eggShapePath(g, rx, ry) {
+    g.beginPath();
+    g.moveTo(0, -ry);
+    g.bezierCurveTo(rx * 0.66, -ry, rx * 1.02, -ry * 0.16, rx * 0.94, ry * 0.28);
+    g.bezierCurveTo(rx * 0.84, ry * 0.82, rx * 0.42, ry, 0, ry);
+    g.bezierCurveTo(-rx * 0.42, ry, -rx * 0.84, ry * 0.82, -rx * 0.94, ry * 0.28);
+    g.bezierCurveTo(-rx * 1.02, -ry * 0.16, -rx * 0.66, -ry, 0, -ry);
+    g.closePath();
+  }
+
+  function drawWholeEgg(g, rx, ry) {
+    eggShapePath(g, rx, ry);
+    const grad = g.createLinearGradient(-rx * 0.7, -ry, rx * 0.7, ry);
+    grad.addColorStop(0, '#FFFEF5');
+    grad.addColorStop(0.5, '#FFF0D2');
+    grad.addColorStop(1, '#E6B77C');
+    g.fillStyle = grad;
+    g.fill();
+    g.strokeStyle = PAL.ink;
+    g.lineWidth = 3.4;
+    g.lineJoin = 'round';
+    g.stroke();
+
+    g.save();
+    eggShapePath(g, rx, ry);
+    g.clip();
+    g.strokeStyle = 'rgba(255, 255, 255, .9)';
+    g.lineWidth = 2.8;
+    g.lineCap = 'round';
+    g.beginPath();
+    g.moveTo(-rx * 0.42, -ry * 0.48);
+    g.quadraticCurveTo(-rx * 0.72, -ry * 0.04, -rx * 0.54, ry * 0.32);
+    g.stroke();
+    g.restore();
+
+    g.fillStyle = 'rgba(190, 133, 73, .52)';
+    g.beginPath(); g.arc(rx * 0.32, ry * 0.15, rx * 0.075, 0, TAU); g.fill();
+    g.beginPath(); g.arc(-rx * 0.08, ry * 0.48, rx * 0.06, 0, TAU); g.fill();
+    g.beginPath(); g.arc(rx * 0.42, ry * 0.52, rx * 0.07, 0, TAU); g.fill();
+  }
+
+  function drawFlyingEgg(g, egg, age) {
+    const k = clamp(view.scale, 0.78, 1.12);
+    const u = clamp(age / Math.max(0.08, egg.flight), 0, 1);
+    const target = eggHeadTarget();
+    const arc = clamp(Math.abs(target.x - egg.sx) * 0.52 + Math.abs(target.y - egg.sy) * 0.1, 56, 175);
+    const cx = lerp(egg.sx, target.x, 0.5);
+    const cy = lerp(egg.sy, target.y, 0.5) - arc;
+    const posAt = function (v) {
+      const m = 1 - v;
+      return {
+        x: m * m * egg.sx + 2 * m * v * cx + v * v * target.x,
+        y: m * m * egg.sy + 2 * m * v * cy + v * v * target.y
+      };
+    };
+
+    // 三道渐隐的蛋形残影，让 0.28 秒的飞行轨迹也看得清。
+    for (let trail = 3; trail >= 1; trail--) {
+      const p = posAt(clamp(u - trail * 0.065, 0, 1));
+      g.save();
+      g.globalAlpha = 0.13 * (4 - trail);
+      g.fillStyle = '#FFF5D8';
+      g.beginPath();
+      g.ellipse(p.x, p.y, 13 * k, 17 * k, -0.55 + u * 8.1, 0, TAU);
+      g.fill();
+      g.restore();
+    }
+
+    const p = posAt(u);
+    g.save();
+    g.translate(p.x, p.y);
+    g.scale(k, k);
+    g.rotate(-0.55 + u * 8.1);
+    g.shadowColor = 'rgba(20, 12, 8, .28)';
+    g.shadowBlur = 7;
+    g.shadowOffsetY = 4;
+    drawWholeEgg(g, 15, 19);
+    g.restore();
+  }
+
+  function drawEggSplat(g, egg, splatAge) {
+    const k = clamp(splatAge / Math.max(0.1, egg.splatLife), 0, 1);
+    const alpha = 1 - clamp((k - 0.64) / 0.36, 0, 1);
+    if (alpha <= 0.01) return;
+    const s = clamp(view.scale, 0.72, 1.12);
+    const target = eggHeadTarget();
+    const bx = target.x + egg.hitDx;
+    const by = target.y + egg.hitDy;
+    const pop = 0.35 + 0.65 * easeOutBack(clamp(splatAge / 0.16, 0, 1));
+    const seed = egg.seed;
+    const splatK = clamp(splatAge / 0.22, 0, 1);
+
+    g.save();
+    g.globalAlpha = alpha;
+    g.translate(bx, by);
+    g.scale(s * pop, s * pop);
+    g.lineJoin = 'round';
+    g.lineCap = 'round';
+
+    // 飞溅出去的蛋液小滴
+    const spread = 1 + easeOutCubic(clamp(splatAge / 0.3, 0, 1)) * 0.18;
+    for (let i = 0; i < 8; i++) {
+      const a = seed + (i * TAU) / 8 + Math.sin(seed * 3 + i) * 0.2;
+      const d = (48 + 12 * Math.sin(seed * 2 + i * 1.7)) * spread;
+      const r = 4.2 + 2.6 * (0.5 + 0.5 * Math.sin(seed + i * 2.4));
+      const dx = Math.cos(a) * d;
+      const dy = Math.sin(a) * d * 0.78 + 6;
+      g.beginPath();
+      g.ellipse(dx, dy, r * 1.06, r * 1.16, a, 0, TAU);
+      g.fillStyle = '#FFF8E8';
+      g.fill();
+      g.strokeStyle = PAL.ink;
+      g.lineWidth = 2.9;
+      g.stroke();
+      if (i % 3 === 0) {
+        g.beginPath();
+        g.arc(dx + 0.8, dy + 0.2, r * 0.54, 0, TAU);
+        g.fillStyle = '#FFD044';
+        g.fill();
+      }
+    }
+
+    // 往下挂的蛋清滴
+    const drips = [
+      { x: -25, y: 16, len: 38 + 10 * Math.sin(seed), w: 9 },
+      { x: 8, y: 25, len: 31 + 8 * Math.cos(seed * 1.4), w: 8 },
+      { x: 29, y: 15, len: 22 + 8 * Math.sin(seed * 2.2), w: 7 }
+    ];
+    for (let i = 0; i < drips.length; i++) {
+      const d = drips[i];
+      const stretch = 0.7 + 0.3 * splatK;
+      g.beginPath();
+      g.moveTo(d.x - d.w / 2, d.y);
+      g.quadraticCurveTo(d.x - d.w * 0.78, d.y + d.len * stretch * 0.72, d.x, d.y + d.len * stretch);
+      g.quadraticCurveTo(d.x + d.w * 0.78, d.y + d.len * stretch * 0.72, d.x + d.w / 2, d.y);
+      g.closePath();
+      g.fillStyle = '#FFF8E8';
+      g.fill();
+      g.strokeStyle = PAL.ink;
+      g.lineWidth = 3.2;
+      g.stroke();
+    }
+
+    // 不规则的蛋白主体
+    g.beginPath();
+    const points = 28;
+    for (let i = 0; i < points; i++) {
+      const a = (i * TAU) / points;
+      const wobble = 1 + 0.13 * Math.sin(i * 2.5 + seed * 1.3) + 0.08 * Math.sin(i * 4.4 + seed * 2.1) +
+        0.07 * Math.cos(i * 1.3 + seed);
+      const rx = 43 * wobble;
+      const ry = 37 * wobble;
+      const x = Math.cos(a) * rx;
+      const y = Math.sin(a) * ry * 0.93;
+      if (i === 0) g.moveTo(x, y);
+      else g.lineTo(x, y);
+    }
+    g.closePath();
+    g.fillStyle = '#FFF8E8';
+    g.fill();
+    g.strokeStyle = PAL.ink;
+    g.lineWidth = 3.4;
+    g.stroke();
+
+    // 中间偏上的蛋黄
+    g.save();
+    g.translate(Math.sin(seed) * 4, 2 + Math.cos(seed) * 3);
+    g.rotate(seed * 0.4);
+    const yolkGrad = g.createRadialGradient(-5, -6, 1, 0, 0, 19);
+    yolkGrad.addColorStop(0, '#FFEF9A');
+    yolkGrad.addColorStop(0.55, '#FFD23D');
+    yolkGrad.addColorStop(1, '#F0A51F');
+    g.beginPath();
+    for (let i = 0; i < 20; i++) {
+      const a = (i * TAU) / 20;
+      const r = 17 * (1 + 0.08 * Math.sin(i * 2.6 + seed) + 0.06 * Math.cos(i * 4.2 + seed));
+      const x = Math.cos(a) * r;
+      const y = Math.sin(a) * r * 0.88;
+      if (i === 0) g.moveTo(x, y);
+      else g.lineTo(x, y);
+    }
+    g.closePath();
+    g.fillStyle = yolkGrad;
+    g.fill();
+    g.strokeStyle = PAL.ink;
+    g.lineWidth = 3;
+    g.stroke();
+    g.beginPath();
+    g.ellipse(-6, -6, 4.2, 2.6, -0.55, 0, TAU);
+    g.fillStyle = 'rgba(255, 255, 255, .62)';
+    g.fill();
+    g.restore();
+
+    g.restore();
+  }
+
+  function drawEggSplats(g) {
+    if (!fx.eggs.length) return;
+    for (let i = 0; i < fx.eggs.length; i++) {
+      const egg = fx.eggs[i];
+      const age = state.clock - egg.start;
+      if (egg.impacted) drawEggSplat(g, egg, age - egg.flight);
+    }
+  }
+
+  function drawEggFlights(g) {
+    if (!fx.eggs.length) return;
+    for (let i = 0; i < fx.eggs.length; i++) {
+      const egg = fx.eggs[i];
+      const age = state.clock - egg.start;
+      if (age >= 0 && age < egg.flight) drawFlyingEgg(g, egg, age);
+    }
+  }
+
 
   function render() {
     if (!ctx) return;
@@ -2619,10 +3075,12 @@
     drawSpinAura(ctx);
     drawSpinner(ctx);
     drawWhipLayer(ctx);
+    drawEggSplats(ctx);
     drawBursts(ctx);
     drawParticles(ctx);
     drawFloats(ctx);
     drawBubble(ctx);
+    drawEggFlights(ctx);
     ctx.restore();
   }
 
@@ -2743,6 +3201,13 @@
       dom.photoInput.value = '';
     });
     dom.photoResetBtn.addEventListener('click', resetCustomPhoto);
+    dom.eggItemBtn.addEventListener('click', function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      useEggItem();
+      // 道具用完按钮随即禁用；主动还焦点，Space / Enter 才能马上继续抽鞭。
+      if (state.mode === 'playing' && typeof dom.eggItemBtn.blur === 'function') dom.eggItemBtn.blur();
+    });
 
     for (let i = 0; i < dom.soundBtns.length; i++) {
       const btn = dom.soundBtns[i];
@@ -2840,6 +3305,7 @@
   function init() {
     // 页面一打开就把贱笑 MP3 解码进 AudioBuffer；点击“开抽”时只需恢复音频上下文，立刻能响。
     if (audio && typeof audio.preloadLaugh === 'function') audio.preloadLaugh(LAUGH_DATA_URI);
+    if (audio && typeof audio.preloadEgg === 'function') audio.preloadEgg(EGG_DATA_URI);
     resetIdle();
     setMode('ready');
     updateSoundUI();
@@ -2874,6 +3340,18 @@
         hasCustomPhoto: !!profile.photo,
         roundUnlocks: state.roundUnlocks.slice(),
         customizeOpen: !!state.customizeOpen,
+        eggItem: {
+          kind: state.eggItem.active ? 'egg' : null,
+          active: state.eggItem.active,
+          remaining: state.eggItem.active ? Math.max(0, state.eggItem.expiresAt - state.simTime) : 0,
+          armed: state.eggItem.armed,
+          acquired: state.eggItem.acquired,
+          used: state.eggItem.used,
+          expired: state.eggItem.expired
+        },
+        recentWhips: state.whipTimes.length,
+        eggFx: fx.eggs.length,
+        itemVisible: !dom.itemBar.classList.contains('is-hidden'),
         headLoaded: !!(headImg.complete && headImg.naturalWidth > 0),
         headSize: [headImg.naturalWidth || 0, headImg.naturalHeight || 0]
       };
@@ -2891,7 +3369,9 @@
       return {
         supported: !!(window.AudioContext || window.webkitAudioContext),
         hasContext: !!c, state: c ? c.state : 'none', sampleRate: c ? c.sampleRate : 0,
-        muted: audio.muted, stats: audio.stats ? Object.assign({}, audio.stats) : null
+        muted: audio.muted, stats: audio.stats ? Object.assign({}, audio.stats) : null,
+        eggReady: typeof audio.eggReady === 'function' ? audio.eggReady() : false,
+        eggVoices: typeof audio.eggVoiceCount === 'function' ? audio.eggVoiceCount() : 0
       };
     },
     startRound: startRound,

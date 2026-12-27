@@ -12,13 +12,15 @@ const style = read('style.css');
 const audio = read('audio.js');
 let game = read('game.js');
 
-// 用户提供的头像与贱笑 MP3 在构建时内嵌成 data URI，运行时不发任何网络请求。
+// 用户提供的头像、贱笑 MP3 与彩蛋音效在构建时内嵌成 data URI，运行时不发任何网络请求。
 const assetUri = (file, mime) => 'data:' + mime + ';base64,' + readFileSync(join(root, 'src', 'assets', file)).toString('base64');
 const headUri = assetUri('head-cutout.webp', 'image/webp');
 const laughUri = assetUri('laugh-original.mp3', 'audio/mpeg');
+const eggUri = assetUri('throw-egg.mp3', 'audio/mpeg');
 game = game
   .replace('/* @@HEAD_DATA_URI@@ */', () => headUri)
-  .replace('/* @@LAUGH_DATA_URI@@ */', () => laughUri);
+  .replace('/* @@LAUGH_DATA_URI@@ */', () => laughUri)
+  .replace('/* @@EGG_DATA_URI@@ */', () => eggUri);
 
 for (const [name, source] of [['audio.js', audio], ['game.js', game]]) {
   if (/<\/script/i.test(source)) throw new Error(name + ' contains a closing script tag');
@@ -33,7 +35,7 @@ let html = template
 if (html.includes('@@STYLE@@') || html.includes('@@AUDIO@@') || html.includes('@@GAME@@')) {
   throw new Error('Not all build markers were replaced');
 }
-if (html.includes('@@HEAD_DATA_URI@@') || html.includes('@@LAUGH_DATA_URI@@')) {
+if (html.includes('@@HEAD_DATA_URI@@') || html.includes('@@LAUGH_DATA_URI@@') || html.includes('@@EGG_DATA_URI@@')) {
   throw new Error('Asset data URI marker was not replaced');
 }
 
@@ -49,4 +51,4 @@ const external = [...html.matchAll(/(?:src|href)\s*=\s*["'](https?:|\/\/)/gi)];
 console.log('built ' + outFile);
 console.log('size  ' + (size / 1024).toFixed(1) + ' KB');
 console.log('external dependencies: ' + external.length);
-console.log('embedded assets: head ' + (headUri.length / 1024).toFixed(1) + ' KB, laugh ' + (laughUri.length / 1024).toFixed(1) + ' KB');
+console.log('embedded assets: head ' + (headUri.length / 1024).toFixed(1) + ' KB, laugh ' + (laughUri.length / 1024).toFixed(1) + ' KB, egg ' + (eggUri.length / 1024).toFixed(1) + ' KB');

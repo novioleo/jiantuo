@@ -71,6 +71,13 @@
       <symbol id="ico-check" viewBox="0 0 24 24">
         <path d="M5 12.5l4.4 4.4L19.2 6.8" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
       </symbol>
+      <symbol id="ico-egg" viewBox="0 0 64 72">
+        <path d="M32 5C22 5 8 25 8 43c0 15 10 24 24 24s24-9 24-24C56 25 42 5 32 5z" fill="#FFF8E6" stroke="currentColor" stroke-width="4" stroke-linejoin="round"/>
+        <path d="M19 39c1-10 6-18 11-23" fill="none" stroke="#FFFFFF" stroke-width="4.5" stroke-linecap="round"/>
+        <circle cx="39" cy="43" r="1.8" fill="#D7AB73"/>
+        <circle cx="31" cy="52" r="1.3" fill="#D7AB73"/>
+        <circle cx="43" cy="55" r="1.5" fill="#D7AB73"/>
+      </symbol>
     </defs>
   </svg>
 
@@ -104,6 +111,22 @@
         </div>
       </div>
     </header>
+
+    <!-- 右侧道具栏：默认整栏隐藏，只有彩蛋条件满足时才弹出鸡蛋，使用 / 超时后自动消失 -->
+    <aside class="item-bar is-hidden" id="itemBar" aria-label="右侧道具栏" aria-hidden="true">
+      <button type="button" class="item-slot" id="eggItemBtn" aria-label="使用彩蛋道具：扔鸡蛋，剩余 5 秒" disabled>
+        <span class="item-slot__tag">彩蛋</span>
+        <span class="item-slot__disc">
+          <svg class="item-slot__ring" viewBox="0 0 64 64" aria-hidden="true">
+            <circle class="item-slot__ring-track" cx="32" cy="32" r="28"/>
+            <circle class="item-slot__ring-value" id="eggItemRing" cx="32" cy="32" r="28"/>
+          </svg>
+          <svg class="item-slot__icon" aria-hidden="true"><use href="#ico-egg"></use></svg>
+        </span>
+        <span class="item-slot__time" id="eggItemTime">5.0s</span>
+      </button>
+    </aside>
+    <div class="visually-hidden" id="itemAnnounce" role="status" aria-live="polite"></div>
 
     <div class="toast" id="toast" role="status" aria-live="polite">任意位置点一下 · 从那儿甩鞭</div>
     <div class="unlock-banner" id="unlockBanner" role="status" aria-live="polite">

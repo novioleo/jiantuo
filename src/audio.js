@@ -2,9 +2,12 @@
  * 贱陀螺 · 内置示意音效
  * ----------------------------------------------------------------------------
  * 用户提供的“贱笑”MP3 在页面打开时解码进 AudioBuffer，之后每次落鞭立刻重播（离线、零延迟）；
+ * 彩蛋音效走单独的 AudioBuffer、声源与 eggBus，不打断贱笑 / 拟声，也不会被它们打断；
  * 鞭声、撞墙和结束小旋律仍然全部在浏览器里实时合成。不依赖网络请求。
  *   - preloadLaugh() 解码 data URI 形式的贱笑；自动跳过开头静音
  *   - restartLaugh() 每次落鞭调用；上一声未结束也会立刻淡出，从开头重播
+ *   - preloadEgg()  解码裁剪后的彩蛋音效，自动跳过开头静音
+ *   - throwEgg()    点击鸡蛋道具时调用；独立总线，可与人物声音同时输出
  *   - crack()       鞭梢破空 + 清脆“啪”
  *   - bonk()        撞墙的闷响、金属声和弹跳余韵
  *   - shortVoice()  仅当贱笑样音还没解码好时的合成拟声兜底（哎、哟、嘿、呼……）
@@ -149,7 +152,17 @@
       this._laughLoading = null;
       this._laughSource = null;
       this._laughGain = null;
-      this.stats = { cracks: 0, bonks: 0, shorts: 0, longs: 0, ends: 0, laughs: 0, laughRestarts: 0, chimes: 0 };
+      this._eggUri = '';
+      this._eggBuffer = null;
+      this._eggOnset = 0;
+      this._eggEnd = 0;
+      this._eggLoading = null;
+      this._eggVoices = [];
+      this.eggBus = null;
+      this.stats = {
+        cracks: 0, bonks: 0, shorts: 0, longs: 0, ends: 0, laughs: 0, laughRestarts: 0, chimes: 0,
+        eggThrows: 0
+      };
     }
 
     /** 在用户手势里调用，创建并唤醒 AudioContext。 */
@@ -191,6 +204,12 @@
       this.compressor.connect(this.master);
       this.master.connect(c.destination);
 
+      // 彩蛋独立支路：只共享最终音量（静音）节点，不经过人物音效的压缩器；
+      // 每条 throwEgg 还有自己的 BufferSource 与 Gain，不会覆盖正在播放的贱笑。
+      this.eggBus = c.createGain();
+      this.eggBus.gain.value = 1;
+      this.eggBus.connect(this.master);
+
       // 1 秒白噪声，所有破空声 / 撞击声 / 辅音都从这里裁一段。
       const len = Math.floor(c.sampleRate);
       const buf = c.createBuffer(1, len, c.sampleRate);
@@ -199,6 +218,7 @@
       this.noiseBuffer = buf;
 
       if (this._laughUri) this.preloadLaugh(this._laughUri);
+      if (this._eggUri) this.preloadEgg(this._eggUri);
     }
 
     /**
@@ -235,6 +255,109 @@
         return false;
       });
       return this._laughLoading;
+    }
+
+    /**
+     * 预解码彩蛋用的 MP3（已裁掉首尾无效静音）。它与贱笑各自保存 Buffer，
+     * 不共用 _laughSource、_laughGain 或压缩器，所以同时触发不会互相掐断。
+     */
+    preloadEgg(uri) {
+      if (!uri || typeof uri !== 'string' || uri.indexOf('data:') !== 0) return Promise.resolve(false);
+      this._eggUri = uri;
+      if (!this.ctx) this.init();
+      if (!this.ctx) return Promise.resolve(false);
+      if (this._eggBuffer) return Promise.resolve(true);
+      if (this._eggLoading) return this._eggLoading;
+
+      let bytes;
+      try {
+        const comma = uri.indexOf(',');
+        const bin = atob(uri.slice(comma + 1));
+        bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      } catch (err) {
+        return Promise.resolve(false);
+      }
+
+      this._eggLoading = this.ctx.decodeAudioData(bytes.buffer).then((buffer) => {
+        this._eggBuffer = buffer;
+        const range = this._findVoiceRange(buffer);
+        this._eggOnset = range.start;
+        this._eggEnd = range.end;
+        this._eggLoading = null;
+        return true;
+      }).catch(() => {
+        this._eggLoading = null;
+        return false;
+      });
+      return this._eggLoading;
+    }
+
+    eggReady() {
+      return !!this._eggBuffer;
+    }
+
+    eggVoiceCount() {
+      return this._eggVoices.length;
+    }
+
+    /** 只淡出 / 停止彩蛋声源，绝不碰正在播放的贱笑或合成拟声。 */
+    stopEggs(fade) {
+      if (!this.ctx || !this._eggVoices.length) return;
+      const c = this.ctx;
+      const t = c.currentTime;
+      const f = Math.max(0.006, fade === undefined ? 0.02 : fade);
+      const voices = this._eggVoices.slice();
+      this._eggVoices.length = 0;
+      for (let i = 0; i < voices.length; i++) {
+        const voice = voices[i];
+        try {
+          voice.gain.gain.cancelScheduledValues(t);
+          voice.gain.gain.setTargetAtTime(0.0001, t, f / 3);
+          voice.src.stop(t + f);
+        } catch (err) {}
+      }
+    }
+
+    /**
+     * 扔出鸡蛋：每次点击都新建独立声源，从裁剪后的有效起点开始播放。
+     * 返回 false 只代表没解码好 / 静音，不影响游戏侧的鸡蛋飞行动效。
+     */
+    throwEgg(pan, opts) {
+      if (!this._ok() || this.muted || !this._eggBuffer || !this.eggBus) return false;
+      const c = this.ctx;
+      const o = opts || {};
+      const t = c.currentTime + 0.004;
+      const src = c.createBufferSource();
+      src.buffer = this._eggBuffer;
+      src.playbackRate.value = clamp(Number(o.rate) || 1, 0.94, 1.08);
+
+      const gain = c.createGain();
+      const level = clamp(Number(o.gain) || 1, 0.55, 1.25) * 1.35;
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.linearRampToValueAtTime(level, t + 0.012);
+
+      let out = this.eggBus;
+      if (c.createStereoPanner) {
+        out = c.createStereoPanner();
+        out.pan.value = clamp(Number(pan) || 0, -1, 1);
+        out.connect(this.eggBus);
+      }
+      src.connect(gain);
+      gain.connect(out);
+
+      const offset = Math.max(0, this._eggOnset);
+      const duration = Math.max(0.12, this._eggEnd - offset);
+      src.start(t, offset, duration);
+      const voice = { src: src, gain: gain };
+      this._eggVoices.push(voice);
+      this.stats.eggThrows++;
+      const self = this;
+      src.onended = function () {
+        const idx = self._eggVoices.indexOf(voice);
+        if (idx >= 0) self._eggVoices.splice(idx, 1);
+      };
+      return true;
     }
 
     _findVoiceRange(buffer) {
