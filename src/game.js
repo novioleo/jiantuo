@@ -49,6 +49,7 @@
   const EGG_ITEM_LIFE = 5;
   const EGG_FLIGHT = 0.28;      // 与裁剪后音效的主撞击峰对齐
   const EGG_SPLAT_LIFE = 1.12;
+  const EGG_SCORE_BONUS = 100;
   const EGG_RING_LENGTH = 175.93; // 2π × 28，与 SVG 倒计时圆环一致
   // 人物与音效素材在构建时以内嵌 data URI 写进单文件（见 build.mjs）。
   const HEAD_DATA_URI = '/* @@HEAD_DATA_URI@@ */';
@@ -1617,6 +1618,9 @@
     // 先消耗并隐藏，保证连点、双击都只能生效一次；鸡蛋声源和人物音效互不接管。
     item.active = false;
     item.used++;
+    // 彩蛋奖励：每次成功扔出鸡蛋（仅一次）立刻 +100 犯贱值，与普通抽鞭分数走同一套累计 / 解锁 / 最佳成绩。
+    state.scoreFloat += EGG_SCORE_BONUS;
+    state.score = Math.floor(state.scoreFloat);
     spawnEggThrowFx(originX, originY);
     audio.throwEgg(0.28, { gain: 1.04, rate: 1 });
     dom.itemAnnounce.textContent = '鸡蛋已扔出，道具已用完。';
@@ -1663,6 +1667,16 @@
   function spawnEggSplatFx(x, y, egg) {
     const s = view.scale;
     const k = clamp(s, 0.8, 1.14);
+    const side = x < view.W * 0.5 ? 1 : -1;
+    fx.floats.push({
+      text: '+' + EGG_SCORE_BONUS,
+      x: clamp(x + side * 66 * s, 44, view.W - 44),
+      y: y - 26 * s,
+      start: state.clock,
+      life: 1.02,
+      color: '#FFE04B',
+      size: 25 * k
+    });
     fx.bursts.push({
       kind: 'egg',
       x: x,
