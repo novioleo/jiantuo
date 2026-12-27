@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#F5E4BF">
+  <meta name="color-scheme" content="light">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="description" content="贱陀螺：60 秒整蛊挑战。点哪儿，就从哪儿甩鞭；抽得越密，转得越快，犯贱值越高。">
+  <title>贱陀螺 · 60 秒整蛊挑战</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='15' fill='%23211D19'/%3E%3Cpath d='M15 22h34L33 56h-4z' fill='%23FFD044'/%3E%3Ccircle cx='32' cy='20' r='13' fill='%23F6B58B' stroke='%23FFF7E3' stroke-width='3'/%3E%3Cpath d='M23 16c3-8 14-9 20-3l-3 5c-4-3-9-4-14-1z' fill='%23211D19'/%3E%3Cpath d='M24 23l5-2M35 21l5 2' stroke='%23211D19' stroke-width='2.5' stroke-linecap='round'/%3E%3C/svg%3E">
+  <style>
+/* @@STYLE@@ */
+  </style>
+</head>
+<body data-state="ready">
+  <!-- Icon sprite: everything is inline, so the game also works from file:// with no network. -->
+  <svg class="svg-sprite" aria-hidden="true" focusable="false">
+    <defs>
+      <symbol id="ico-clock" viewBox="0 0 24 24">
+        <circle cx="12" cy="12.2" r="8.4" fill="none" stroke="currentColor" stroke-width="2.4"/>
+        <path d="M12 7.7v4.9l3.2 1.9" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+      </symbol>
+      <symbol id="ico-pause" viewBox="0 0 24 24">
+        <rect x="6.4" y="5" width="4.1" height="14" rx="1.6" fill="currentColor"/>
+        <rect x="13.5" y="5" width="4.1" height="14" rx="1.6" fill="currentColor"/>
+      </symbol>
+      <symbol id="ico-play" viewBox="0 0 24 24">
+        <path d="M8 5.4v13.2a1 1 0 0 0 1.5.86l11-6.6a1 1 0 0 0 0-1.72l-11-6.6A1 1 0 0 0 8 5.4z" fill="currentColor"/>
+      </symbol>
+      <symbol id="ico-sound-on" viewBox="0 0 24 24">
+        <path d="M3.5 9.2h3.6L12 5.3v13.4L7.1 14.8H3.5z" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linejoin="round"/>
+        <path d="M15.5 9a4.3 4.3 0 0 1 0 6M18.3 6.4a7.9 7.9 0 0 1 0 11.2" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"/>
+      </symbol>
+      <symbol id="ico-sound-off" viewBox="0 0 24 24">
+        <path d="M3.5 9.2h3.6L12 5.3v13.4L7.1 14.8H3.5z" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linejoin="round"/>
+        <path d="M15.6 9.3l5.2 5.4M20.8 9.3l-5.2 5.4" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>
+      </symbol>
+      <symbol id="ico-arrow" viewBox="0 0 24 24">
+        <path d="M4.5 12h14M13 6.2l5.8 5.8-5.8 5.8" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+      </symbol>
+      <symbol id="ico-replay" viewBox="0 0 24 24">
+        <path d="M19.4 8.6A8.2 8.2 0 1 0 20.2 15" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/>
+        <path d="M19.8 4.4v4.8h-4.8" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+      </symbol>
+      <symbol id="ico-star" viewBox="0 0 24 24">
+        <path d="M12 2.9l2.75 5.75 6.3.82-4.62 4.4 1.17 6.25L12 17.1l-5.6 3.02 1.17-6.25-4.62-4.4 6.3-.82z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+      </symbol>
+    </defs>
+  </svg>
+
+  <main id="game" class="game">
+    <canvas id="stage" aria-label="贱陀螺游戏场地：点击或触摸任意位置甩鞭">你的浏览器不支持 Canvas，请换用较新的浏览器。</canvas>
+
+    <header class="hud" id="hud" aria-label="本局数据">
+      <section class="scoreboard" aria-label="抽鞭次数与犯贱值">
+        <div class="stat">
+          <span class="stat-label">抽鞭次数</span>
+          <strong class="stat-value" id="whipCount">0</strong>
+        </div>
+        <span class="stat-divider" aria-hidden="true"></span>
+        <div class="stat stat--score">
+          <span class="stat-label">犯贱值</span>
+          <strong class="stat-value" id="scoreValue">0</strong>
+        </div>
+      </section>
+      <div class="hud-right">
+        <div class="timer" id="timer" role="timer" aria-label="剩余时间">
+          <svg class="ico timer__ico" aria-hidden="true"><use href="#ico-clock"></use></svg>
+          <span id="timeText">01:00</span>
+        </div>
+        <div class="hud-buttons">
+          <button type="button" class="icon-btn" id="soundBtn" data-sound-toggle aria-label="关闭声音">
+            <svg class="ico" aria-hidden="true"><use href="#ico-sound-on"></use></svg>
+          </button>
+          <button type="button" class="icon-btn" id="pauseBtn" aria-label="暂停游戏">
+            <svg class="ico" aria-hidden="true"><use href="#ico-pause"></use></svg>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <div class="toast" id="toast" role="status" aria-live="polite">任意位置点一下 · 从那儿甩鞭</div>
+
+    <!-- 开始页 -->
+    <section id="startScreen" class="overlay start-screen" aria-labelledby="gameTitle">
+      <header class="hero">
+        <div class="eyebrow"><span class="eyebrow__dot" aria-hidden="true"></span>60 秒 · 整蛊挑战</div>
+        <div class="logo">
+          <svg class="logo__burst" viewBox="0 0 360 180" aria-hidden="true">
+            <path d="M180 5 L210.5 28.6 L254.6 13.4 L265.4 40.7 L314.5 37 L303.4 62.7 L347.7 71.1 L317 90 L347.7 108.9 L303.4 117.3 L314.5 143 L265.4 139.3 L254.6 166.6 L210.5 151.4 L180 175 L149.5 151.4 L105.4 166.6 L94.6 139.3 L45.5 143 L56.6 117.3 L12.3 108.9 L43 90 L12.3 71.1 L56.6 62.7 L45.5 37 L94.6 40.7 L105.4 13.4 L149.5 28.6 Z" fill="#FFD044" stroke="#211D19" stroke-width="7" stroke-linejoin="round"/>
+          </svg>
+          <h1 id="gameTitle" class="logo__text" aria-label="贱陀螺">
+            <span aria-hidden="true">贱</span><span aria-hidden="true">陀</span><span aria-hidden="true">螺</span>
+          </h1>
+          <span class="logo__sticker" aria-hidden="true">人形自走</span>
+        </div>
+        <p class="tagline">手起，鞭落，<em>贱气外露。</em></p>
+      </header>
+
+      <div class="hero-space" aria-hidden="true"></div>
+
+      <footer class="start-bottom" id="startBottom">
+        <ol class="rules-card" aria-label="游戏玩法">
+          <li><span class="rule-num">1</span><span>点哪儿，就从哪儿<b>甩鞭</b></span></li>
+          <li><span class="rule-num">2</span><span>抽得越密，转得越快，<b>犯贱值</b>越高</span></li>
+          <li><span class="rule-num">3</span><span>撞墙会<b>掉速</b>，别让他太得意</span></li>
+        </ol>
+        <button type="button" id="startBtn" class="cta" aria-label="开始游戏，开抽">
+          <span>开 抽！</span>
+          <span class="cta__arrow" aria-hidden="true"><svg class="ico"><use href="#ico-arrow"></use></svg></span>
+        </button>
+        <button type="button" class="sound-link" data-sound-toggle aria-label="关闭声音">
+          <svg class="ico" aria-hidden="true"><use href="#ico-sound-on"></use></svg>
+          <span data-sound-label>声音已开 · 效果更贱</span>
+        </button>
+      </footer>
+    </section>
+
+    <!-- 暂停页 -->
+    <section id="pauseScreen" class="overlay pause-screen is-hidden" aria-labelledby="pauseTitle">
+      <div class="pause-card">
+        <button type="button" class="icon-btn pause-sound" data-sound-toggle aria-label="关闭声音">
+          <svg class="ico" aria-hidden="true"><use href="#ico-sound-on"></use></svg>
+        </button>
+        <span class="mini-kicker">暂停中</span>
+        <h2 id="pauseTitle">喘口气，<br>让他也歇会儿。</h2>
+        <p class="pause-quote">“你慢慢来，我不急～”</p>
+        <button type="button" id="resumeBtn" class="cta">
+          <span>接着抽</span>
+          <span class="cta__arrow" aria-hidden="true"><svg class="ico"><use href="#ico-arrow"></use></svg></span>
+        </button>
+        <button type="button" id="quitBtn" class="text-btn">放弃本局，回到首页</button>
+      </div>
+    </section>
+
+    <!-- 结算页 -->
+    <section id="endScreen" class="overlay end-screen is-hidden" aria-labelledby="endRank">
+      <div class="result-card" role="document">
+        <div class="result-head">
+          <span class="mini-kicker mini-kicker--orange">时间到！</span>
+          <span class="record-stamp is-hidden" id="recordStamp">新纪录！</span>
+        </div>
+        <div class="result-rank">
+          <span class="result-label">本局贱号</span>
+          <h2 id="endRank">犯贱高手</h2>
+          <div class="rank-stars" id="rankStars" aria-hidden="true"></div>
+          <p id="endQuote">有点东西，他嘴角抽了一下。</p>
+        </div>
+        <div class="result-main">
+          <span class="result-main__label">犯贱值</span>
+          <strong class="result-main__value" id="endScore">0</strong>
+        </div>
+        <div class="result-stats">
+          <div class="result-stat"><span>抽鞭次数</span><strong id="endWhips">0</strong></div>
+          <div class="result-stat"><span>撞墙次数</span><strong id="endWalls">0</strong></div>
+          <div class="result-stat"><span>最高转速</span><strong><b id="endRpm">0</b><small>RPM</small></strong></div>
+        </div>
+        <div class="result-actions">
+          <button type="button" id="againBtn" class="cta cta--again">
+            <svg class="ico" aria-hidden="true"><use href="#ico-replay"></use></svg>
+            <span>再抽一轮</span>
+          </button>
+          <button type="button" id="homeBtn" class="text-btn">回到首页</button>
+        </div>
+        <div class="result-foot">
+          <span id="bestLine">历史最佳 0</span>
+          <button type="button" class="sound-link sound-link--small" data-sound-toggle data-sound-compact aria-label="关闭声音">
+            <svg class="ico" aria-hidden="true"><use href="#ico-sound-on"></use></svg>
+            <span data-sound-label>声音已开</span>
+          </button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+/* @@AUDIO@@ */
+  </script>
+  <script>
+/* @@GAME@@ */
+  </script>
+</body>
+</html>

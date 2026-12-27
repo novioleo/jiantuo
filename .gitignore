@@ -1,0 +1,9 @@
+# 本地系统 / 编辑器
+.DS_Store
+Thumbs.db
+desktop.ini
+*.tmp
+*.swp
+
+# 依赖（本项目构建零依赖，一般不会出现）
+node_modules/
