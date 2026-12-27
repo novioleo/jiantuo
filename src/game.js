@@ -29,6 +29,7 @@
     const x = clamp(t, 0, 1) - 1;
     return 1 + (c + 1) * x * x * x + c * x * x;
   };
+  const cleanNameText = (raw) => (typeof raw === 'string' ? raw.replace(/[\u0000-\u001f\u007f]/g, '').trim() : '');
 
   const query = new URLSearchParams(window.location.search);
   const envDuration = parseFloat(query.get('duration'));
@@ -36,6 +37,12 @@
   const DURATION = Number.isFinite(envDuration) ? clamp(Math.round(envDuration), 3, 60) : 60;
   const HIT_DELAY = 0.095;
   const WHIP_LIFE = 0.44;
+  const DEFAULT_NAME = '阿贱';
+  const NAME_MAX = 6;
+  const UNLOCK_NAME_AT = 9000;
+  const UNLOCK_PHOTO_AT = 10000;
+  const PHOTO_OUT_W = 366;
+  const PHOTO_OUT_H = 460;
   // 人物与音效素材在构建时以内嵌 data URI 写进单文件（见 build.mjs）。
   const HEAD_DATA_URI = '/* @@HEAD_DATA_URI@@ */';
   const LAUGH_DATA_URI = '/* @@LAUGH_DATA_URI@@ */';
@@ -102,7 +109,10 @@
       } catch (err) { return fallback; }
     },
     set(key, value) {
-      try { window.localStorage.setItem(key, JSON.stringify(value)); } catch (err) {}
+      try {
+        window.localStorage.setItem(key, JSON.stringify(value));
+        return true;
+      } catch (err) { return false; }
     }
   };
 
@@ -134,13 +144,55 @@
     endRpm: $('#endRpm'),
     rankStars: $('#rankStars'),
     recordStamp: $('#recordStamp'),
-    bestLine: $('#bestLine')
+    bestLine: $('#bestLine'),
+    startRoleName: $('#startRoleName'),
+    startCustomizeBtn: $('#startCustomizeBtn'),
+    endCustomizeBtn: $('#endCustomizeBtn'),
+    unlockBanner: $('#unlockBanner'),
+    unlockBannerTitle: $('#unlockBannerTitle'),
+    unlockBannerDesc: $('#unlockBannerDesc'),
+    unlockCallout: $('#unlockCallout'),
+    unlockCalloutTitle: $('#unlockCalloutTitle'),
+    unlockCalloutDesc: $('#unlockCalloutDesc'),
+    unlockCustomizeBtn: $('#unlockCustomizeBtn'),
+    customizeScreen: $('#customizeScreen'),
+    customizeCloseBtn: $('#customizeCloseBtn'),
+    customizeDoneBtn: $('#customizeDoneBtn'),
+    nameSection: $('#nameSection'),
+    photoSection: $('#photoSection'),
+    nameLockPill: $('#nameLockPill'),
+    photoLockPill: $('#photoLockPill'),
+    currentName: $('#currentName'),
+    photoCurrent: $('#photoCurrent'),
+    nameHint: $('#nameHint'),
+    photoHint: $('#photoHint'),
+    nameInput: $('#nameInput'),
+    saveNameBtn: $('#saveNameBtn'),
+    nameMessage: $('#nameMessage'),
+    photoPreview: $('#photoPreview'),
+    photoChooseBtn: $('#photoChooseBtn'),
+    photoResetBtn: $('#photoResetBtn'),
+    photoInput: $('#photoInput'),
+    photoMessage: $('#photoMessage')
   };
 
   const audio = new window.JTAudio({ muted: !!store.get('jianTuoLuo.muted', false) });
   const ctx = dom.canvas.getContext('2d');
-  const headImg = new Image();
+  let headImg = new Image();
+  let headRequestId = 0;
   if (HEAD_DATA_URI.indexOf('data:') === 0) headImg.src = HEAD_DATA_URI;
+
+  // 角色资料：解锁状态永久保存在本机；名字和照片都随改随生效。
+  const profile = (function () {
+    const savedName = Array.from(cleanNameText(store.get('jianTuoLuo.name', ''))).slice(0, NAME_MAX).join('');
+    const savedPhoto = store.get('jianTuoLuo.photo', '');
+    return {
+      name: savedName || DEFAULT_NAME,
+      photo: typeof savedPhoto === 'string' && savedPhoto.indexOf('data:image/') === 0 ? savedPhoto : '',
+      unlockedName: !!store.get('jianTuoLuo.unlockName', false),
+      unlockedPhoto: !!store.get('jianTuoLuo.unlockPhoto', false)
+    };
+  })();
 
   // ==========================================================================
   // 1. 状态
@@ -172,6 +224,8 @@
     shake: 0,
     wallFlash: { left: 0, right: 0, top: 0, bottom: 0 },
     best: clamp(Number(store.get('jianTuoLuo.best', 0)) || 0, 0, 99999999),
+    roundUnlocks: [],
+    customizeOpen: false,
     lastResult: null,
     lastHudWhips: -1,
     lastHudScore: -1,
@@ -821,11 +875,14 @@
     state.toastUntil = 0;
     state.shake = 0;
     state.wallFlash = { left: 0, right: 0, top: 0, bottom: 0 };
+    state.roundUnlocks = [];
     state.lastResult = null;
     state.lastHudWhips = -1;
     state.lastHudScore = -1;
     state.lastHudSecond = -1;
     state.lastUrgent = null;
+    hideUnlockBanner();
+    if (dom.unlockCallout) dom.unlockCallout.classList.add('is-hidden');
   }
 
   function resetRound() {
@@ -846,6 +903,7 @@
   }
 
   function startRound() {
+    if (state.customizeOpen) closeCustomizeScreen(true);
     audio.unlock();
     audio.stopLaugh(0.01);
     resetRound();
@@ -900,7 +958,7 @@
 
   function populateResult(rank, isNewRecord) {
     dom.endRank.textContent = rank.name;
-    dom.endQuote.textContent = rank.quote;
+    dom.endQuote.textContent = '「' + profile.name + '」' + rank.quote;
     dom.endScore.textContent = fmt(state.score);
     dom.endWhips.textContent = fmt(state.whips);
     dom.endWalls.textContent = fmt(state.wallHits);
@@ -914,6 +972,7 @@
     dom.rankStars.innerHTML = stars;
     dom.recordStamp.classList.toggle('is-hidden', !isNewRecord);
     dom.bestLine.textContent = '历史最佳 ' + fmt(state.best);
+    renderUnlockCallout();
   }
 
   function endRound() {
@@ -928,6 +987,7 @@
       state.best = state.score;
       store.set('jianTuoLuo.best', state.best);
     }
+    checkUnlocks();
     const rank = rankFor(state.score);
     state.lastResult = {
       score: state.score, whips: state.whips, wallHits: state.wallHits,
@@ -937,6 +997,7 @@
     setMode('over');
     state.showToast = false;
     state.bubble = null;
+    hideUnlockBanner();
     dom.timeText.textContent = '00:00';
     dom.timer.classList.remove('is-urgent');
     audio.stopLaugh(0.07);
@@ -1047,7 +1108,8 @@
       state.vx *= maxV / vspd;
       state.vy *= maxV / vspd;
     }
-    state.hopV = Math.max(state.hopV, 95 + heat * 55 + rand(0, 18));
+    // 只有快落地时才给新的弹跳冲量：极高频率连抽也不会把“弹跳高度”越叠越高。
+    if (state.hop <= 0.8) state.hopV = Math.max(state.hopV, 95 + heat * 55 + rand(0, 18));
     state.land = 0;
 
     // 犯贱值：新转速 + 当前抽打频率共同决定本次落鞭收益。
@@ -1168,6 +1230,10 @@
     if (state.hop > 0 || state.hopV > 0) {
       state.hopV -= 1350 * dt;
       state.hop += state.hopV * dt;
+      if (state.hop > 20) {
+        state.hop = 20;
+        if (state.hopV > 0) state.hopV = 0;
+      }
       if (state.hop <= 0) {
         if (state.hopV < -55) state.land = 0.14;
         state.hop = 0;
@@ -1193,6 +1259,7 @@
     // 高速运转的被动“漏贱气”
     state.scoreFloat += state.spin * 1.55 * dt;
     state.score = Math.floor(state.scoreFloat);
+    checkUnlocks();
     if (state.spin > state.maxSpin) state.maxSpin = state.spin;
 
     // 随机气泡：随机开始、随机停留、随机间隔；暂停时随 clock 一起冻结。
@@ -1414,6 +1481,272 @@
     store.set('jianTuoLuo.muted', state.muted);
     if (!state.muted) audio.unlock();
     updateSoundUI();
+  }
+
+  // ==========================================================================
+  // 5.5 解锁与角色定制（9,000 分改名 / 10,000 分换照片）
+  // ==========================================================================
+  let unlockBannerKinds = [];
+  let unlockBannerTimer = 0;
+
+  function setFieldMessage(el, text, ok) {
+    if (!el) return;
+    el.textContent = text || '';
+    el.classList.toggle('is-ok', !!ok);
+  }
+
+  function setHeadImage(src) {
+    if (!src) return;
+    const id = ++headRequestId;
+    const img = new Image();
+    img.onload = function () {
+      if (id === headRequestId) headImg = img;
+    };
+    img.onerror = function () {
+      if (id !== headRequestId) return;
+      if (src !== HEAD_DATA_URI) {
+        profile.photo = '';
+        store.set('jianTuoLuo.photo', '');
+        updateCustomizeUI();
+      }
+      const fallback = new Image();
+      fallback.src = HEAD_DATA_URI;
+      headImg = fallback;
+    };
+    img.src = src;
+  }
+
+  function updateRoleUI() {
+    dom.startRoleName.textContent = profile.name;
+    dom.currentName.textContent = profile.name;
+    if (state.mode === 'over' && state.lastResult) {
+      dom.endQuote.textContent = '「' + profile.name + '」' + rankFor(state.score).quote;
+    }
+  }
+
+  function updateCustomizeUI() {
+    const best = state.best;
+    const nameOpen = profile.unlockedName;
+    const photoOpen = profile.unlockedPhoto;
+
+    dom.nameSection.classList.toggle('is-locked', !nameOpen);
+    dom.photoSection.classList.toggle('is-locked', !photoOpen);
+    dom.nameLockPill.textContent = nameOpen ? '已解锁' : '9,000 分解锁';
+    dom.nameLockPill.classList.toggle('is-open', nameOpen);
+    dom.photoLockPill.textContent = photoOpen ? '已解锁' : '10,000 分解锁';
+    dom.photoLockPill.classList.toggle('is-open', photoOpen);
+
+    dom.nameInput.disabled = !nameOpen;
+    dom.saveNameBtn.disabled = !nameOpen;
+    dom.photoChooseBtn.disabled = !photoOpen;
+    dom.photoInput.disabled = !photoOpen;
+    dom.photoResetBtn.disabled = !photoOpen || !profile.photo;
+
+    dom.nameHint.innerHTML = nameOpen
+      ? '已解锁！最多 ' + NAME_MAX + ' 个字；留空保存可恢复默认「' + DEFAULT_NAME + '」。'
+      : '单局达到 ' + fmt(UNLOCK_NAME_AT) + ' 分解锁<br>当前最佳 ' + fmt(best) + ' 分' +
+        (best < UNLOCK_NAME_AT ? '，还差 ' + fmt(UNLOCK_NAME_AT - best) + ' 分。' : '。');
+    dom.photoHint.innerHTML = photoOpen
+      ? '已解锁！选一张照片，会自动居中裁剪成 ' + PHOTO_OUT_W + '×' + PHOTO_OUT_H + '（与当前头像比例一致），只保存在本机。'
+      : '单局达到 ' + fmt(UNLOCK_PHOTO_AT) + ' 分解锁<br>当前最佳 ' + fmt(best) + ' 分' +
+        (best < UNLOCK_PHOTO_AT ? '，还差 ' + fmt(UNLOCK_PHOTO_AT - best) + ' 分。' : '。');
+
+    dom.photoCurrent.textContent = profile.photo ? '自定义照片' : '默认贱笑';
+    const previewSrc = profile.photo || HEAD_DATA_URI;
+    if (dom.photoPreview.getAttribute('src') !== previewSrc) dom.photoPreview.src = previewSrc;
+    dom.photoPreview.classList.toggle('is-custom', !!profile.photo);
+    updateRoleUI();
+  }
+
+  function initProfile() {
+    if (state.best >= UNLOCK_NAME_AT && !profile.unlockedName) {
+      profile.unlockedName = true;
+      store.set('jianTuoLuo.unlockName', true);
+    }
+    if (state.best >= UNLOCK_PHOTO_AT && !profile.unlockedPhoto) {
+      profile.unlockedPhoto = true;
+      store.set('jianTuoLuo.unlockPhoto', true);
+    }
+    if (profile.photo) setHeadImage(profile.photo);
+    updateCustomizeUI();
+  }
+
+  function hideUnlockBanner() {
+    if (unlockBannerTimer) window.clearTimeout(unlockBannerTimer);
+    unlockBannerTimer = 0;
+    unlockBannerKinds = [];
+    if (dom.unlockBanner) dom.unlockBanner.classList.remove('is-on');
+  }
+
+  function notifyUnlock(kinds) {
+    if (state.mode !== 'playing') return;
+    unlockBannerKinds = Array.from(new Set(unlockBannerKinds.concat(kinds)));
+    const both = unlockBannerKinds.length > 1;
+    dom.unlockBannerTitle.textContent = both
+      ? '双解锁：角色名 + 角色照片'
+      : (unlockBannerKinds[0] === 'name' ? '解锁：自定义角色名' : '解锁：自定义角色照片');
+    dom.unlockBannerDesc.textContent = both
+      ? '结算后去「角色定制」改头换面'
+      : (unlockBannerKinds[0] === 'name' ? '结算后去「角色定制」改名' : '结算后去「角色定制」换照片');
+    dom.unlockBanner.style.top = Math.round(dom.hud.getBoundingClientRect().bottom + 12) + 'px';
+    dom.unlockBanner.classList.add('is-on');
+    if (unlockBannerTimer) window.clearTimeout(unlockBannerTimer);
+    unlockBannerTimer = window.setTimeout(function () {
+      dom.unlockBanner.classList.remove('is-on');
+      unlockBannerKinds = [];
+    }, 3800);
+  }
+
+  function checkUnlocks() {
+    const newly = [];
+    if (!profile.unlockedName && state.score >= UNLOCK_NAME_AT) {
+      profile.unlockedName = true;
+      store.set('jianTuoLuo.unlockName', true);
+      newly.push('name');
+    }
+    if (!profile.unlockedPhoto && state.score >= UNLOCK_PHOTO_AT) {
+      profile.unlockedPhoto = true;
+      store.set('jianTuoLuo.unlockPhoto', true);
+      newly.push('photo');
+    }
+    if (!newly.length) return;
+    state.roundUnlocks = state.roundUnlocks.concat(newly.filter(function (kind) {
+      return state.roundUnlocks.indexOf(kind) < 0;
+    }));
+    updateCustomizeUI();
+    notifyUnlock(newly);
+    if (typeof audio.unlockChime === 'function') audio.unlockChime(newly.length);
+    vibrate([12, 35, 12]);
+  }
+
+  function renderUnlockCallout() {
+    const kinds = state.roundUnlocks || [];
+    if (!kinds.length) {
+      dom.unlockCallout.classList.add('is-hidden');
+      return;
+    }
+    const hasName = kinds.indexOf('name') >= 0;
+    const hasPhoto = kinds.indexOf('photo') >= 0;
+    dom.unlockCallout.classList.remove('is-hidden');
+    dom.unlockCalloutTitle.textContent = hasName && hasPhoto
+      ? '解锁角色名 + 角色照片'
+      : (hasName ? '解锁自定义角色名' : '解锁自定义角色照片');
+    dom.unlockCalloutDesc.innerHTML = hasName && hasPhoto
+      ? '双分达成！<br>去「角色定制」改头换面。'
+      : (hasName ? '达到 9,000 分！<br>去「角色定制」里改名。' : '达到 10,000 分！<br>去「角色定制」里换照片。');
+  }
+
+  function openCustomizeScreen() {
+    if (state.mode === 'playing') return;
+    state.customizeOpen = true;
+    dom.nameInput.value = profile.name;
+    setFieldMessage(dom.nameMessage, '', false);
+    setFieldMessage(dom.photoMessage, '', false);
+    updateCustomizeUI();
+    dom.customizeScreen.classList.remove('is-hidden');
+    window.setTimeout(function () {
+      if (!state.customizeOpen) return;
+      if (!dom.nameInput.disabled) {
+        try { dom.nameInput.focus({ preventScroll: true }); dom.nameInput.select(); } catch (err) { dom.nameInput.focus(); }
+      } else {
+        try { dom.customizeCloseBtn.focus({ preventScroll: true }); } catch (err) { dom.customizeCloseBtn.focus(); }
+      }
+    }, 60);
+  }
+
+  function closeCustomizeScreen(silent) {
+    state.customizeOpen = false;
+    dom.customizeScreen.classList.add('is-hidden');
+    if (!silent && document.activeElement && typeof document.activeElement.blur === 'function') {
+      document.activeElement.blur();
+    }
+  }
+
+  function saveCustomName() {
+    if (!profile.unlockedName) return;
+    const raw = cleanNameText(dom.nameInput.value);
+    if (!raw) {
+      profile.name = DEFAULT_NAME;
+      store.set('jianTuoLuo.name', '');
+      dom.nameInput.value = DEFAULT_NAME;
+      updateCustomizeUI();
+      setFieldMessage(dom.nameMessage, '已恢复默认名字「' + DEFAULT_NAME + '」。', true);
+      return;
+    }
+    const chars = Array.from(raw);
+    if (chars.length > NAME_MAX) {
+      setFieldMessage(dom.nameMessage, '名字最多 ' + NAME_MAX + ' 个字，现在有 ' + chars.length + ' 个。', false);
+      return;
+    }
+    profile.name = chars.join('');
+    store.set('jianTuoLuo.name', profile.name);
+    dom.nameInput.value = profile.name;
+    updateCustomizeUI();
+    setFieldMessage(dom.nameMessage, '已保存！新名字「' + profile.name + '」已生效。', true);
+  }
+
+  function handlePhotoFile(file) {
+    if (!profile.unlockedPhoto || !file) return;
+    if (file.type && file.type.indexOf('image/') !== 0) {
+      setFieldMessage(dom.photoMessage, '请选择 JPG、PNG 或 WebP 图片。', false);
+      return;
+    }
+    if (file.size > 12 * 1024 * 1024) {
+      setFieldMessage(dom.photoMessage, '照片太大啦，请选择 12MB 以内的图片。', false);
+      return;
+    }
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = function () {
+      URL.revokeObjectURL(url);
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = PHOTO_OUT_W;
+        canvas.height = PHOTO_OUT_H;
+        const c = canvas.getContext('2d');
+        const sw = img.naturalWidth || img.width;
+        const sh = img.naturalHeight || img.height;
+        if (!sw || !sh) throw new Error('empty image');
+        c.fillStyle = '#F6E7C9';
+        c.fillRect(0, 0, PHOTO_OUT_W, PHOTO_OUT_H);
+        const scale = Math.max(PHOTO_OUT_W / sw, PHOTO_OUT_H / sh);
+        const dw = sw * scale;
+        const dh = sh * scale;
+        c.imageSmoothingEnabled = true;
+        c.imageSmoothingQuality = 'high';
+        c.drawImage(img, (PHOTO_OUT_W - dw) / 2, (PHOTO_OUT_H - dh) / 2, dw, dh);
+        const data = canvas.toDataURL('image/jpeg', 0.86);
+        if (!data || data.indexOf('data:image/') !== 0) throw new Error('encode failed');
+        if (data.length > 1500000) {
+          setFieldMessage(dom.photoMessage, '照片压缩后还是太大，请换一张小一点的。', false);
+          return;
+        }
+        if (!store.set('jianTuoLuo.photo', data)) {
+          setFieldMessage(dom.photoMessage, '浏览器本地存储空间不足，换一张小一点的照片试试。', false);
+          return;
+        }
+        profile.photo = data;
+        setHeadImage(data);
+        updateCustomizeUI();
+        setFieldMessage(dom.photoMessage, '已换上！照片只保存在这台设备上。', true);
+      } catch (err) {
+        setFieldMessage(dom.photoMessage, '这张照片处理失败了，请换一张试试。', false);
+      }
+    };
+    img.onerror = function () {
+      URL.revokeObjectURL(url);
+      setFieldMessage(dom.photoMessage, '图片打不开，请换一张试试。', false);
+    };
+    img.src = url;
+  }
+
+  function resetCustomPhoto() {
+    if (!profile.unlockedPhoto) return;
+    profile.photo = '';
+    store.set('jianTuoLuo.photo', '');
+    setHeadImage(HEAD_DATA_URI);
+    updateCustomizeUI();
+    setFieldMessage(dom.photoMessage, '已恢复默认贱笑头像。', true);
   }
 
   // ==========================================================================
@@ -2187,15 +2520,25 @@
 
     const s = view.scale;
     const fs = Math.round(clamp(13.5 + 3.5 * clamp(s, 0.6, 1.05), 13, 18));
+    const fsName = Math.max(10, Math.round(fs * 0.67));
+    const speaker = profile.name || DEFAULT_NAME;
+
     g.save();
     g.font = '900 ' + fs + 'px ' + FONT_STACK;
     const tw = g.measureText(b.text).width;
-    const bw = tw + 27;
+    g.font = '900 ' + fsName + 'px ' + FONT_STACK;
+    const nameW = g.measureText(speaker).width;
+    const chipW = nameW + 16;
+    const chipH = fsName + 8;
+    const bw = Math.max(tw + 27, chipW + 10);
     const bh = fs + 18;
     const bx = clamp(state.x, bw / 2 + 8, view.W - bw / 2 - 8);
     let by = state.y - state.hop - (CHAR_TOP - 1) * s - bh / 2 - 15;
-    by = Math.max(by, 8 + bh / 2);
+    by = Math.max(by, bh / 2 + chipH - 1);
     const bot = by + bh / 2;
+    const top = by - bh / 2;
+    const chipX = bx - bw / 2 + 4;
+    const chipY = top - chipH + 5;
     const tipX = clamp(state.x, bx - bw / 2 + 20, bx + bw / 2 - 20);
     const tipY = Math.max(bot + 3, Math.min(state.y - state.hop - 140 * s, bot + 45 * s));
     const pop = 0.72 + 0.28 * easeOutBack(inK);
@@ -2220,22 +2563,40 @@
     g.stroke();
 
     // 硬阴影 + 主体
-    rr(g, bx - bw / 2 + 2.5, by - bh / 2 + 3.4, bw, bh, 14);
+    rr(g, bx - bw / 2 + 2.5, top + 3.4, bw, bh, 14);
     g.fillStyle = 'rgba(11, 31, 28, .30)';
     g.fill();
-    rr(g, bx - bw / 2, by - bh / 2, bw, bh, 14);
+    rr(g, bx - bw / 2, top, bw, bh, 14);
     g.fillStyle = PAL.cream;
     g.fill();
     g.strokeStyle = PAL.ink;
     g.lineWidth = 3.4;
     g.stroke();
 
+    // 角色名牌：自定义名字会在这里随气泡一起出现
+    rr(g, chipX + 2, chipY + 3, chipW, chipH, chipH / 2);
+    g.fillStyle = 'rgba(11, 31, 28, .28)';
+    g.fill();
+    rr(g, chipX, chipY, chipW, chipH, chipH / 2);
+    g.fillStyle = PAL.orange;
+    g.fill();
+    g.strokeStyle = PAL.ink;
+    g.lineWidth = 2.8;
+    g.stroke();
+    g.fillStyle = '#FFF8EA';
+    g.font = '900 ' + fsName + 'px ' + FONT_STACK;
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.fillText(speaker, chipX + chipW / 2, chipY + chipH / 2 + 0.7);
+
     g.fillStyle = PAL.ink;
+    g.font = '900 ' + fs + 'px ' + FONT_STACK;
     g.textAlign = 'center';
     g.textBaseline = 'middle';
     g.fillText(b.text, bx, by + 1.4);
     g.restore();
   }
+
 
   function render() {
     if (!ctx) return;
@@ -2355,6 +2716,34 @@
     dom.quitBtn.addEventListener('click', goHome);
     dom.homeBtn.addEventListener('click', goHome);
 
+    dom.startCustomizeBtn.addEventListener('click', openCustomizeScreen);
+    dom.endCustomizeBtn.addEventListener('click', openCustomizeScreen);
+    dom.unlockCustomizeBtn.addEventListener('click', openCustomizeScreen);
+    dom.customizeCloseBtn.addEventListener('click', function () { closeCustomizeScreen(); });
+    dom.customizeDoneBtn.addEventListener('click', function () { closeCustomizeScreen(); });
+    dom.customizeScreen.addEventListener('pointerdown', function (e) {
+      if (e.target === dom.customizeScreen) closeCustomizeScreen();
+    });
+    dom.saveNameBtn.addEventListener('click', saveCustomName);
+    dom.nameInput.addEventListener('input', function () {
+      setFieldMessage(dom.nameMessage, '', false);
+    });
+    dom.nameInput.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        saveCustomName();
+      }
+    });
+    dom.photoChooseBtn.addEventListener('click', function () {
+      if (profile.unlockedPhoto) dom.photoInput.click();
+    });
+    dom.photoInput.addEventListener('change', function () {
+      const file = dom.photoInput.files && dom.photoInput.files[0];
+      if (file) handlePhotoFile(file);
+      dom.photoInput.value = '';
+    });
+    dom.photoResetBtn.addEventListener('click', resetCustomPhoto);
+
     for (let i = 0; i < dom.soundBtns.length; i++) {
       const btn = dom.soundBtns[i];
       btn.addEventListener('click', function (e) {
@@ -2384,6 +2773,13 @@
 
     window.addEventListener('keydown', function (e) {
       if (e.repeat) return;
+      if (state.customizeOpen) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          closeCustomizeScreen();
+        }
+        return;
+      }
       const target = e.target;
       const onButton = target && typeof target.closest === 'function' && target.closest('button');
       if (onButton) return; // 让已经聚焦的按钮走原生 Enter / Space 行为
@@ -2447,6 +2843,7 @@
     resetIdle();
     setMode('ready');
     updateSoundUI();
+    initProfile();
     layout();
     syncHud(true);
     bindEvents();
@@ -2464,12 +2861,19 @@
         mode: state.mode, duration: DURATION, timeLeft: state.timeLeft, simTime: state.simTime,
         whips: state.whips, score: state.score, spin: state.spin, tempo: state.tempo, yaw: state.yaw,
         maxSpin: state.maxSpin, x: state.x, y: state.y, vx: state.vx, vy: state.vy,
+        hop: state.hop, hopV: state.hopV, land: state.land,
         wallHits: state.wallHits, hitCount: state.hitCount, pending: fx.pending.length,
         particles: fx.particles.length, whipsActive: fx.whips.length,
         bubble: state.bubble ? state.bubble.text : null,
         bubbleCount: state.bubbleCount,
         toastOn: dom.toast.classList.contains('is-on'),
         muted: state.muted, best: state.best, lastResult: state.lastResult,
+        roleName: profile.name,
+        unlockedName: profile.unlockedName,
+        unlockedPhoto: profile.unlockedPhoto,
+        hasCustomPhoto: !!profile.photo,
+        roundUnlocks: state.roundUnlocks.slice(),
+        customizeOpen: !!state.customizeOpen,
         headLoaded: !!(headImg.complete && headImg.naturalWidth > 0),
         headSize: [headImg.naturalWidth || 0, headImg.naturalHeight || 0]
       };

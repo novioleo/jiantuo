@@ -149,7 +149,7 @@
       this._laughLoading = null;
       this._laughSource = null;
       this._laughGain = null;
-      this.stats = { cracks: 0, bonks: 0, shorts: 0, longs: 0, ends: 0, laughs: 0, laughRestarts: 0 };
+      this.stats = { cracks: 0, bonks: 0, shorts: 0, longs: 0, ends: 0, laughs: 0, laughRestarts: 0, chimes: 0 };
     }
 
     /** 在用户手势里调用，创建并唤醒 AudioContext。 */
@@ -663,6 +663,19 @@
       g.connect(out);
       o.start(t);
       o.stop(t + dur + 0.04);
+    }
+
+    /** 突破 9,000 / 10,000 分解锁时的短促上行提示音。 */
+    unlockChime(steps) {
+      if (!this._ok() || this.muted) return;
+      this.stats.chimes++;
+      const t = this.ctx.currentTime + 0.025;
+      const notes = steps > 1 ? [659.25, 783.99, 987.77, 1318.51] : [783.99, 1046.5, 1318.51];
+      for (let i = 0; i < notes.length; i++) {
+        const when = t + i * 0.085;
+        this._tone(notes[i], when, 0.24, 'triangle', 0.125, 0);
+        this._tone(notes[i] * 2, when, 0.14, 'sine', 0.035, 0);
+      }
     }
 
     /** 时间到的小旋律：短短四个上行音，热闹但不抢戏。 */
